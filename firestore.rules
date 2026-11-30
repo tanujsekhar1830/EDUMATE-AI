@@ -1,0 +1,203 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasParentUserProfile(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'memoryEnabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'memoryEnabled', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string
+        && data.email == request.auth.token.email
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && data.memoryEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProgressSummary(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'cumulativeXp',
+          'level',
+          'levelTitle',
+          'dailyStreak',
+          'topicsCompleted',
+          'quizzesAttempted',
+          'quizAccuracy',
+          'varkVisual',
+          'varkAuditory',
+          'varkReading',
+          'varkKinesthetic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'cumulativeXp',
+          'level',
+          'levelTitle',
+          'dailyStreak',
+          'topicsCompleted',
+          'quizzesAttempted',
+          'quizAccuracy',
+          'varkVisual',
+          'varkAuditory',
+          'varkReading',
+          'varkKinesthetic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.cumulativeXp is int
+        && data.cumulativeXp >= 0
+        && data.cumulativeXp <= 10000000
+        && data.level is int
+        && data.level >= 1
+        && data.level <= 7
+        && data.levelTitle is string
+        && data.levelTitle.size() >= 1
+        && data.levelTitle.size() <= 60
+        && data.dailyStreak is int
+        && data.dailyStreak >= 0
+        && data.dailyStreak <= 36500
+        && data.topicsCompleted is int
+        && data.topicsCompleted >= 0
+        && data.topicsCompleted <= 1000000
+        && data.quizzesAttempted is int
+        && data.quizzesAttempted >= 0
+        && data.quizzesAttempted <= 1000000
+        && data.quizAccuracy is int
+        && data.quizAccuracy >= 0
+        && data.quizAccuracy <= 100
+        && data.varkVisual is int
+        && data.varkVisual >= 0
+        && data.varkVisual <= 100
+        && data.varkAuditory is int
+        && data.varkAuditory >= 0
+        && data.varkAuditory <= 100
+        && data.varkReading is int
+        && data.varkReading >= 0
+        && data.varkReading <= 100
+        && data.varkKinesthetic is int
+        && data.varkKinesthetic >= 0
+        && data.varkKinesthetic <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      // Strictly isolate PII to the verified owner; forbid collection listing
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'memoryEnabled', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /progress/{docId} {
+        allow get: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'summary'
+          && isOwner(userId)
+          && hasParentUserProfile(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'summary'
+          && isOwner(userId)
+          && hasParentUserProfile(userId)
+          && isValidProgressSummary(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'summary'
+          && isOwner(userId)
+          && hasParentUserProfile(userId)
+          && isValidProgressSummary(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'cumulativeXp',
+            'level',
+            'levelTitle',
+            'dailyStreak',
+            'topicsCompleted',
+            'quizzesAttempted',
+            'quizAccuracy',
+            'varkVisual',
+            'varkAuditory',
+            'varkReading',
+            'varkKinesthetic',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'summary'
+          && isOwner(userId)
+          && hasParentUserProfile(userId);
+      }
+    }
+  }
+}

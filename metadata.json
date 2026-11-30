@@ -1,0 +1,6 @@
+{
+  "name": "EduMate AI – Intelligent Course Doubt Solver",
+  "description": "Source-grounded academic study assistant with PDF, DOCX, TXT, and Markdown RAG indexing, page-level citations, out-of-syllabus detection, pipeline monitoring, and chunking evaluation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
