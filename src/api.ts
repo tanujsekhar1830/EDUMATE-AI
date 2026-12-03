@@ -60,21 +60,34 @@ import {
   XpConfig,
 } from './types';
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+async function getAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) return {};
-  const token = await user.getIdToken();
+  const token = await user.getIdToken(forceRefresh);
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const authHeaders = await getAuthHeaders();
-  const mergedHeaders = new Headers(options?.headers);
-  for (const [k, v] of Object.entries(authHeaders)) {
-    if (!mergedHeaders.has(k)) mergedHeaders.set(k, v);
-  }
+async function fetchWithAuth(url: string, options?: RequestInit): Promise<Response> {
+  const makeRequest = async (forceRefresh: boolean) => {
+    const authHeaders = await getAuthHeaders(forceRefresh);
+    const mergedHeaders = new Headers(options?.headers);
+    for (const [k, v] of Object.entries(authHeaders)) {
+      if (forceRefresh || !mergedHeaders.has(k)) {
+        mergedHeaders.set(k, v);
+      }
+    }
+    return fetch(url, { ...options, headers: mergedHeaders });
+  };
 
-  const res = await fetch(url, { ...options, headers: mergedHeaders });
+  let res = await makeRequest(false);
+  if (res.status === 401 && auth.currentUser) {
+    res = await makeRequest(true);
+  }
+  return res;
+}
+
+async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetchWithAuth(url, options);
   const text = await res.text();
   let data: Record<string, unknown> = {};
   if (text) {
@@ -90,7 +103,9 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     const errMsg =
       typeof data.error === 'string' && data.error
         ? data.error
-        : `Request failed (${res.status})`;
+        : res.status === 401
+          ? 'Your session has expired. Please sign in again.'
+          : `Request failed (${res.status})`;
     throw new Error(errMsg);
   }
   return data as T;
@@ -126,12 +141,10 @@ async function readSseStream(
   callbacks: StreamEventCallbacks,
   signal?: AbortSignal
 ): Promise<void> {
-  const authHeaders = await getAuthHeaders();
-  const res = await fetch(url, {
+  const res = await fetchWithAuth(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...authHeaders,
     },
     body: JSON.stringify(body),
     signal,
@@ -234,15 +247,13 @@ export const api = {
     requestJson<{ documents: DocumentRecord[] }>('/api/documents'),
 
   uploadDocuments: async (files: File[], sessionId?: string) => {
-    const authHeaders = await getAuthHeaders();
     const formData = new FormData();
     if (sessionId) {
       formData.append('sessionId', sessionId);
     }
     files.forEach((f) => formData.append('files', f));
-    const res = await fetch('/api/documents/upload', {
+    const res = await fetchWithAuth('/api/documents/upload', {
       method: 'POST',
-      headers: authHeaders,
       body: formData,
     });
     const data = await res.json().catch(() => ({}));
@@ -697,10 +708,7 @@ export const api = {
     ),
 
   exportObsidianMarkdown: async () => {
-    const authHeaders = await getAuthHeaders();
-    const res = await fetch('/api/integrations/export/markdown', {
-      headers: authHeaders,
-    });
+    const res = await fetchWithAuth('/api/integrations/export/markdown');
     if (!res.ok) {
       throw new Error(`Export failed (${res.status})`);
     }

@@ -1,7 +1,11 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, FirebaseError } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
+  inMemoryPersistence,
+  setPersistence,
   signInWithPopup,
   signOut,
   User,
@@ -14,13 +18,136 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import rawFirebaseConfig from '../firebase-applet-config.json';
+
+function readEnvOverride(key: string): string | undefined {
+  try {
+    const val = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.[key];
+    return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const firebaseConfig = {
+  ...rawFirebaseConfig,
+  apiKey: readEnvOverride('VITE_FIREBASE_API_KEY') ?? rawFirebaseConfig.apiKey,
+  authDomain: readEnvOverride('VITE_FIREBASE_AUTH_DOMAIN') ?? rawFirebaseConfig.authDomain,
+  projectId: readEnvOverride('VITE_FIREBASE_PROJECT_ID') ?? rawFirebaseConfig.projectId,
+  appId: readEnvOverride('VITE_FIREBASE_APP_ID') ?? rawFirebaseConfig.appId,
+  storageBucket: readEnvOverride('VITE_FIREBASE_STORAGE_BUCKET') ?? rawFirebaseConfig.storageBucket,
+  messagingSenderId:
+    readEnvOverride('VITE_FIREBASE_MESSAGING_SENDER_ID') ?? rawFirebaseConfig.messagingSenderId,
+  firestoreDatabaseId:
+    readEnvOverride('VITE_FIREBASE_DATABASE_ID') ?? rawFirebaseConfig.firestoreDatabaseId,
+};
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = firebaseConfig.firestoreDatabaseId
+  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export interface AuthEnvironmentDiagnostics {
+  hostname: string;
+  origin: string;
+  projectId: string;
+  authDomain: string;
+  environmentLabel: 'Google AI Studio' | 'GitHub Pages' | 'Vercel' | 'Localhost' | 'Web';
+}
+
+export function getAuthEnvironmentInfo(hostnameOverride?: string): AuthEnvironmentDiagnostics {
+  const hostname =
+    hostnameOverride ??
+    (typeof window !== 'undefined' ? window.location.hostname : '');
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const lower = hostname.toLowerCase();
+
+  let environmentLabel: AuthEnvironmentDiagnostics['environmentLabel'] = 'Web';
+  if (lower.endsWith('.run.app') || lower.includes('aistudio.google.com')) {
+    environmentLabel = 'Google AI Studio';
+  } else if (lower.endsWith('.github.io')) {
+    environmentLabel = 'GitHub Pages';
+  } else if (lower.endsWith('.vercel.app')) {
+    environmentLabel = 'Vercel';
+  } else if (lower === 'localhost' || lower === '127.0.0.1') {
+    environmentLabel = 'Localhost';
+  }
+
+  return {
+    hostname,
+    origin,
+    projectId: firebaseConfig.projectId || '',
+    authDomain: firebaseConfig.authDomain || '',
+    environmentLabel,
+  };
+}
+
+export function formatFirebaseAuthError(
+  error: unknown,
+  hostnameOverride?: string
+): string {
+  const code =
+    error instanceof FirebaseError
+      ? error.code
+      : typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : '';
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  const env = getAuthEnvironmentInfo(hostnameOverride);
+  const hostDisplay = env.hostname || 'this domain';
+
+  if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
+    return `This ${env.environmentLabel} domain (${hostDisplay}) is not authorized for Google Sign-In yet. Add "${hostDisplay}" in Firebase Console → Authentication → Settings → Authorized domains (Project: ${env.projectId || 'current project'}), then try again.`;
+  }
+  if (code === 'auth/popup-closed-by-user' || rawMessage.includes('popup-closed-by-user')) {
+    return 'Sign-in popup was closed before finishing. Please try again.';
+  }
+  if (code === 'auth/cancelled-popup-request' || rawMessage.includes('cancelled-popup-request')) {
+    return 'A previous sign-in window was cancelled. Please click Continue with Google once and complete sign-in in the popup.';
+  }
+  if (code === 'auth/popup-blocked' || rawMessage.includes('popup-blocked')) {
+    return `Your browser blocked the Google Sign-In popup on ${hostDisplay}. Allow popups for this site and try again.`;
+  }
+  if (code === 'auth/network-request-failed' || rawMessage.includes('network-request-failed')) {
+    return 'Network error while reaching Google Sign-In. Check your internet connection or privacy/ad-blocker extensions and try again.';
+  }
+  if (code === 'auth/operation-not-allowed' || rawMessage.includes('operation-not-allowed')) {
+    return 'Google Sign-In is not enabled for this Firebase project. Enable the Google provider in Firebase Console → Authentication → Sign-in method.';
+  }
+  if (
+    code === 'auth/account-exists-with-different-credential' ||
+    rawMessage.includes('account-exists-with-different-credential')
+  ) {
+    return 'An account already exists with this email using a different sign-in provider.';
+  }
+  if (code === 'auth/user-disabled' || rawMessage.includes('user-disabled')) {
+    return 'This account has been disabled. Please contact support.';
+  }
+  if (code === 'auth/too-many-requests' || rawMessage.includes('too-many-requests')) {
+    return 'Too many sign-in attempts in a short time. Please wait a moment and try again.';
+  }
+  if (code === 'auth/web-storage-unsupported' || rawMessage.includes('web-storage-unsupported')) {
+    return 'Browser storage or third-party cookies appear blocked in this environment. Enable site storage and try again.';
+  }
+  if (
+    code === 'auth/invalid-api-key' ||
+    code === 'auth/app-not-authorized' ||
+    code === 'auth/configuration-not-found'
+  ) {
+    return 'Firebase Authentication configuration is incomplete or invalid. Verify your Firebase web app settings.';
+  }
+  if (code === 'auth/internal-error' || rawMessage.includes('auth/internal-error')) {
+    return 'Authentication service encountered a temporary error. Please refresh and try again.';
+  }
+
+  return rawMessage || 'Sign-in failed. Please try again.';
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -83,9 +210,31 @@ async function testConnection() {
     }
   }
 }
-void testConnection();
+if (typeof window !== 'undefined') {
+  void testConnection();
+}
+
+export async function completeRedirectSignInIfAny(): Promise<void> {
+  try {
+    await getRedirectResult(auth);
+  } catch {
+    // Redirect result errors are non-fatal; user can initiate popup sign-in cleanly
+  }
+}
 
 export async function signInWithGoogle() {
+  if (!firebaseConfig.apiKey || !firebaseConfig.authDomain || !firebaseConfig.projectId) {
+    throw new Error('Firebase configuration is missing required project fields.');
+  }
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+  } catch {
+    try {
+      await setPersistence(auth, inMemoryPersistence);
+    } catch {
+      // Proceed with default Firebase SDK persistence
+    }
+  }
   return signInWithPopup(auth, googleProvider);
 }
 

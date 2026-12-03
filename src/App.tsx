@@ -48,6 +48,7 @@ import { VarkLearningView } from './components/VarkLearningView';
 import { VarkQuestionnaireModal } from './components/VarkQuestionnaireModal';
 import {
   auth,
+  completeRedirectSignInIfAny,
   signOutUser,
   syncUserProfileDoc,
   syncUserProgressToFirestore,
@@ -206,17 +207,25 @@ function AppShell() {
 
   useEffect(() => {
     syncThemeClass('dark');
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        void syncUserProfileDoc(nextUser).catch(() => {});
-        await fetchDashboardAndDocs();
-      } else {
-        resetUserState();
+    void completeRedirectSignInIfAny();
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (nextUser) => {
+        setUser(nextUser);
+        setAuthReady(true);
+        if (nextUser) {
+          void syncUserProfileDoc(nextUser).catch(() => {});
+          await fetchDashboardAndDocs();
+        } else {
+          resetUserState();
+          setLoadingDashboard(false);
+        }
+      },
+      () => {
+        setAuthReady(true);
         setLoadingDashboard(false);
       }
-    });
+    );
     return () => unsubscribe();
   }, []);
 
@@ -276,8 +285,11 @@ function AppShell() {
   };
 
   const handleSignOut = async () => {
-    await signOutUser();
-    resetUserState();
+    try {
+      await signOutUser();
+    } finally {
+      resetUserState();
+    }
   };
 
   if (!authReady) {

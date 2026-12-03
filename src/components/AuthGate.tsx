@@ -8,20 +8,20 @@ import {
   Mic,
   Sparkles,
 } from 'lucide-react';
-import { signInWithGoogle } from '../firebase';
+import { formatFirebaseAuthError, signInWithGoogle } from '../firebase';
 
 export const AuthGate: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSignIn = async () => {
+    if (loading) return;
     setLoading(true);
     setError(null);
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
-      setError(msg.includes('popup-closed') ? 'Sign-in popup was closed. Please try again.' : msg);
+      setError(formatFirebaseAuthError(err));
     } finally {
       setLoading(false);
     }
